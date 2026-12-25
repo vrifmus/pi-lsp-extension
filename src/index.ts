@@ -48,6 +48,7 @@ import { createCodeActionsTool } from "./tools/code-actions.js";
 import { syntheticDotLocks } from "./tools/completions.js";
 import { relative } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { DIAGNOSTIC_SETTLE_DELAY_MS } from "./shared/timing.js";
 
@@ -97,6 +98,35 @@ function loadProjectConfig(dir: string): ProjectLspConfig | null {
   } catch {
     return null;
   }
+}
+
+/** Resolve the Pi agent directory: PI_CODING_AGENT_DIR or ~/.pi/agent. */
+function getAgentDir(): string {
+  const fromEnv = process.env.PI_CODING_AGENT_DIR;
+  if (fromEnv) return fromEnv;
+  return join(homedir(), ".pi", "agent");
+}
+
+/**
+ * Load the merged config: the global file at <agent-dir>/extensions/.pi-lsp.json
+ * provides defaults; the project .pi-lsp.json overrides it. Servers are merged
+ * per language ID (project entry wins for the languages it defines).
+ */
+function loadMergedConfig(cwd: string): ProjectLspConfig | null {
+  const globalConfig = loadProjectConfig(join(getAgentDir(), "extensions"));
+  const projectConfig = loadProjectConfig(cwd);
+  if (!globalConfig) return projectConfig;
+  if (!projectConfig) return globalConfig;
+  const merged: ProjectLspConfig = { ...globalConfig };
+  if (projectConfig.servers) {
+    merged.servers = { ...(globalConfig.servers ?? {}), ...projectConfig.servers };
+  }
+  if (projectConfig.autoStart) {
+    merged.autoStart = [...new Set([...(globalConfig.autoStart ?? []), ...projectConfig.autoStart])];
+  }
+  if (projectConfig.lombokJar !== undefined) merged.lombokJar = projectConfig.lombokJar;
+  if (projectConfig.autoInjectDiagnostics !== undefined) merged.autoInjectDiagnostics = projectConfig.autoInjectDiagnostics;
+  return merged;
 }
 
 export default function lspExtension(pi: ExtensionAPI) {
@@ -278,8 +308,8 @@ export default function lspExtension(pi: ExtensionAPI) {
       ctx.ui.setStatus("lsp", ctx.ui.theme.fg("dim", "LSP: idle"));
     }
 
-    // Load project config and apply settings
-    projectConfig = loadProjectConfig(ctx.cwd);
+    // Load project config (merged with the global agent-level config) and apply settings
+    projectConfig = loadMergedConfig(ctx.cwd);
     if (projectConfig) {
       // Apply custom server configs
       if (projectConfig.servers) {

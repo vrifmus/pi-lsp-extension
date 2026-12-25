@@ -4485,6 +4485,7 @@ ${text}`;
 // src/index.ts
 import { relative as relative10 } from "node:path";
 import { existsSync as existsSync3, readFileSync as readFileSync2 } from "node:fs";
+import { homedir } from "node:os";
 import { join as join2 } from "node:path";
 function loadProjectConfig(dir) {
   const configPath = join2(dir, ".pi-lsp.json");
@@ -4497,6 +4498,27 @@ function loadProjectConfig(dir) {
   } catch {
     return null;
   }
+}
+function getAgentDir() {
+  const fromEnv = process.env.PI_CODING_AGENT_DIR;
+  if (fromEnv) return fromEnv;
+  return join2(homedir(), ".pi", "agent");
+}
+function loadMergedConfig(cwd) {
+  const globalConfig = loadProjectConfig(join2(getAgentDir(), "extensions"));
+  const projectConfig = loadProjectConfig(cwd);
+  if (!globalConfig) return projectConfig;
+  if (!projectConfig) return globalConfig;
+  const merged = { ...globalConfig };
+  if (projectConfig.servers) {
+    merged.servers = { ...globalConfig.servers ?? {}, ...projectConfig.servers };
+  }
+  if (projectConfig.autoStart) {
+    merged.autoStart = [.../* @__PURE__ */ new Set([...globalConfig.autoStart ?? [], ...projectConfig.autoStart])];
+  }
+  if (projectConfig.lombokJar !== void 0) merged.lombokJar = projectConfig.lombokJar;
+  if (projectConfig.autoInjectDiagnostics !== void 0) merged.autoInjectDiagnostics = projectConfig.autoInjectDiagnostics;
+  return merged;
 }
 function lspExtension(pi) {
   const origListeners = process.listeners("uncaughtException");
@@ -4633,7 +4655,7 @@ function lspExtension(pi) {
     } else {
       ctx.ui.setStatus("lsp", ctx.ui.theme.fg("dim", "LSP: idle"));
     }
-    projectConfig = loadProjectConfig(ctx.cwd);
+    projectConfig = loadMergedConfig(ctx.cwd);
     if (projectConfig) {
       if (projectConfig.servers) {
         for (const [lang, serverConf] of Object.entries(projectConfig.servers)) {

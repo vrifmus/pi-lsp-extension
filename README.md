@@ -137,6 +137,12 @@ jdtls matches these globs against absolute paths, including the workspace root. 
 
 ## Project Config
 
+### Global config
+
+A global config file at `<agent-dir>/extensions/.pi-lsp.json` (e.g. `~/.pi/agent/extensions/.pi-lsp.json`; the agent dir follows `PI_CODING_AGENT_DIR`) provides defaults for every project. The project-level `.pi-lsp.json` overrides it: `servers` are merged per language ID, `autoStart` arrays are combined, other fields are overridden by the project config.
+
+### Per-project config
+
 Create a `.pi-lsp.json` file in your project root to configure LSP behavior per-project:
 
 ```json
