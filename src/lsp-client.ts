@@ -100,8 +100,41 @@ export class LspClient {
 
     if (this.options.socketPath) {
       await this.connectToSocket(this.options.socketPath);
-    } else {
-      await this.spawnDirect();
+      return;
+    }
+
+    // First spawn can fail transiently (cold shim resolution, antivirus scan of
+    // a freshly launched executable). Retry with a short backoff before giving up
+    // and falling back to tree-sitter.
+    const maxAttempts = 3;
+    let lastErr: unknown;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        await this.spawnDirect();
+        return;
+      } catch (err) {
+        lastErr = err;
+        this.cleanupFailedSpawn();
+        if (attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 500 * attempt));
+        }
+      }
+    }
+    throw lastErr;
+  }
+
+  /** Discard a partially started spawn so the next attempt starts clean. */
+  private cleanupFailedSpawn(): void {
+    this.disposeConnection();
+    if (this.process) {
+      try {
+        // Drop the exit handler first: killing must not trigger onUnexpectedExit
+        this.process.removeAllListeners("exit");
+        this.process.kill();
+      } catch {
+        // Process already gone — ignore
+      }
+      this.process = null;
     }
   }
 

@@ -67,8 +67,34 @@ var LspClient = class {
     if (this._initialized || this._disposed) return;
     if (this.options.socketPath) {
       await this.connectToSocket(this.options.socketPath);
-    } else {
-      await this.spawnDirect();
+      return;
+    }
+    const maxAttempts = 3;
+    let lastErr;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        await this.spawnDirect();
+        return;
+      } catch (err) {
+        lastErr = err;
+        this.cleanupFailedSpawn();
+        if (attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 500 * attempt));
+        }
+      }
+    }
+    throw lastErr;
+  }
+  /** Discard a partially started spawn so the next attempt starts clean. */
+  cleanupFailedSpawn() {
+    this.disposeConnection();
+    if (this.process) {
+      try {
+        this.process.removeAllListeners("exit");
+        this.process.kill();
+      } catch {
+      }
+      this.process = null;
     }
   }
   /** Register shared connection handlers (diagnostics, workspace/configuration, errors) */
