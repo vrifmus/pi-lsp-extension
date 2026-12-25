@@ -25,6 +25,7 @@ import {
   SocketMessageReader,
   SocketMessageWriter
 } from "vscode-languageserver-protocol/node";
+var INITIALIZE_TIMEOUT_MS = 6e4;
 var LspClient = class {
   constructor(options) {
     this.options = options;
@@ -78,6 +79,7 @@ var LspClient = class {
       } catch (err) {
         lastErr = err;
         this.cleanupFailedSpawn();
+        if (err?.code === "ENOENT") throw err;
         if (attempt < maxAttempts) {
           await new Promise((r) => setTimeout(r, 500 * attempt));
         }
@@ -189,7 +191,9 @@ var LspClient = class {
       };
       const onError = (err) => {
         cleanup();
-        reject(new Error(`Failed to spawn LSP server "${this.options.command}": ${err.message}`));
+        const wrapped = new Error(`Failed to spawn LSP server "${this.options.command}": ${err.message}`);
+        wrapped.code = err.code;
+        reject(wrapped);
       };
       const cleanup = () => {
         this.process?.removeListener("spawn", onSpawn);
@@ -281,10 +285,19 @@ var LspClient = class {
       workspaceFolders,
       ...this.options.initializationOptions ? { initializationOptions: this.options.initializationOptions } : {}
     };
-    const result = await this.connection.sendRequest(
+    const initializeRequest = this.connection.sendRequest(
       "initialize",
       initParams
     );
+    let timeoutTimer;
+    const timeoutPromise = new Promise((_, reject) => {
+      timeoutTimer = setTimeout(
+        () => reject(new Error(`LSP ${this.languageId}: initialize timed out after ${INITIALIZE_TIMEOUT_MS / 1e3}s`)),
+        INITIALIZE_TIMEOUT_MS
+      );
+    });
+    const result = await Promise.race([initializeRequest, timeoutPromise]);
+    clearTimeout(timeoutTimer);
     this._serverCapabilities = result.capabilities;
     this.connection.sendNotification("initialized", {});
     this._initialized = true;

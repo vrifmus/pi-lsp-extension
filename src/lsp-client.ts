@@ -28,6 +28,9 @@ import type {
   PublishDiagnosticsParams,
 } from "vscode-languageserver-protocol";
 
+/** Maximum time (ms) to wait for the server's initialize response before failing. */
+const INITIALIZE_TIMEOUT_MS = 60_000;
+
 export interface LspClientOptions {
   /** Command to start the LSP server */
   command: string;
@@ -105,16 +108,18 @@ export class LspClient {
 
     // First spawn can fail transiently (cold shim resolution, antivirus scan of
     // a freshly launched executable). Retry with a short backoff before giving up
-    // and falling back to tree-sitter.
+    // and falling back to tree-sitter. ENOENT means the command is not installed
+    // at all — retrying cannot help, so fail immediately.
     const maxAttempts = 3;
     let lastErr: unknown;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
         await this.spawnDirect();
         return;
-      } catch (err) {
+      } catch (err: any) {
         lastErr = err;
         this.cleanupFailedSpawn();
+        if (err?.code === "ENOENT") throw err;
         if (attempt < maxAttempts) {
           await new Promise((r) => setTimeout(r, 500 * attempt));
         }
@@ -250,7 +255,11 @@ export class LspClient {
       const onSpawn = () => { cleanup(); resolve(); };
       const onError = (err: Error) => {
         cleanup();
-        reject(new Error(`Failed to spawn LSP server "${this.options.command}": ${err.message}`));
+        const wrapped = new Error(`Failed to spawn LSP server "${this.options.command}": ${err.message}`);
+        // Preserve the original code (e.g. ENOENT) so start() can skip retries
+        // when the command is simply not installed.
+        (wrapped as any).code = (err as any).code;
+        reject(wrapped);
       };
       const cleanup = () => {
         this.process?.removeListener("spawn", onSpawn);
@@ -370,10 +379,21 @@ export class LspClient {
         : {}),
     };
 
-    const result: InitializeResult = await this.connection.sendRequest(
+    // Initialize handshake with a timeout: a server that accepted the spawn but
+    // never answers would otherwise hang the session's first tool call forever.
+    const initializeRequest: Promise<InitializeResult> = this.connection.sendRequest(
       "initialize",
       initParams
     );
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeoutTimer = setTimeout(
+        () => reject(new Error(`LSP ${this.languageId}: initialize timed out after ${INITIALIZE_TIMEOUT_MS / 1000}s`)),
+        INITIALIZE_TIMEOUT_MS
+      );
+    });
+    const result: InitializeResult = await Promise.race([initializeRequest, timeoutPromise]);
+    clearTimeout(timeoutTimer);
     this._serverCapabilities = result.capabilities;
 
     // Send initialized notification
